@@ -39,12 +39,15 @@ paths:
                 $ref: '#/components/schemas/Error'
         '401':
           description: Sesión inválida o expirada
-        '409':
-          description: Saldo insuficiente
+        '422': # <-- Cambiado de 409 a 422 (estándar para reglas de negocio)
+          description: Regla de negocio no cumplida (ej. saldo insuficiente)[cite: 1]
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+              example: # <-- Ejemplo de payload de error estandarizado
+                code: INSUFFICIENT_FUNDS
+                message: El saldo de la cuenta es insuficiente
         '500':
           description: Error inesperado
   /api/v1/transfers/{transferId}:
@@ -108,6 +111,7 @@ components:
       type: object
       required:
         - senderId
+        - recipientId # <-- MODIFICADO: Se agrega recipientId como obligatorio
         - amount
         - currency
       properties:
@@ -120,8 +124,8 @@ components:
         amount:
           type: number
           format: double
-          minimum: -999999
-          maximum: 999999
+          minimum: 0.01 # <-- MODIFICADO: Cambiado de -999999 a 0.01 para evitar montos negativos
+          maximum: 10000.00 # <-- MODIFICADO: Se define el límite máximo por transacción
           example: 50
         currency:
           type: string
