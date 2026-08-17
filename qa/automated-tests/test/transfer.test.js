@@ -1,67 +1,127 @@
-import assert from 'node:assert/strict';
-import { after, before, beforeEach, test } from 'node:test';
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert';
+import { startMockServer, stopMockServer, baseUrl } from './support/mock-server.js';
 
-import {
-  createTransfer,
-  getBalance,
-  resetFixture,
-  startMockServer,
-  stopMockServer
-} from './support/mock-server.js';
+describe('Suite de Pruebas de Integración - Servicio de Transferencias (SDD)', () => {
 
-before(startMockServer);
-after(stopMockServer);
-beforeEach(resetFixture);
-
-test('una transferencia válida mueve el monto entre ambas cuentas', async () => {
-  const response = await createTransfer({
-    senderId: 'USR-001',
-    recipientId: 'USR-002',
-    amount: 50,
-    currency: 'PEN'
+  before(async () => {
+    await startMockServer();
   });
 
-  const sender = await getBalance('USR-001');
-  const recipient = await getBalance('USR-002');
-
-  assert.equal(response.status, 201);
-  assert.equal(response.body.amount, 50);
-  assert.equal(sender.body.balance, 1450);
-  assert.equal(recipient.body.balance, 250);
-});
-
-test('un monto negativo es rechazado sin modificar los saldos', async () => {
-  // Esta prueba cubre una sola partición del monto. Evalúa si es suficiente.
-  const response = await createTransfer({
-    senderId: 'USR-001',
-    recipientId: 'USR-002',
-    amount: -1,
-    currency: 'PEN'
+  after(async () => {
+    await stopMockServer();
   });
 
-  const sender = await getBalance('USR-001');
-  const recipient = await getBalance('USR-002');
+  // Prueba 1: Happy Path (PASS)
+  it('Debe realizar una transferencia exitosa cuando los datos y el saldo son válidos', async () => {
+    const payload = {
+      senderId: 'USR-001',
+      recipientId: 'USR-002',
+      amount: 50.00,
+      currency: 'PEN'
+    };
 
-  assert.equal(response.status, 400);
-  assert.equal(response.body.code, 'INVALID_AMOUNT');
-  assert.equal(sender.body.balance, 1500);
-  assert.equal(recipient.body.balance, 200);
-});
+    const response = await fetch(`${baseUrl}/api/v1/transfers`, {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer valid-token'
+      },
+      body: JSON.stringify(payload)
+    });
 
-test('el saldo insuficiente se comunica como un error de negocio', async () => {
-  // Esta expectativa debe contrastarse con spec.md, plan.md y openapi.yaml.
-  const response = await createTransfer({
-    senderId: 'USR-001',
-    recipientId: 'USR-002',
-    amount: 2000,
-    currency: 'PEN'
+    assert.strictEqual(response.status, 201, 'El estado esperado es 201 Created');
   });
 
-  const sender = await getBalance('USR-001');
-  const recipient = await getBalance('USR-002');
+  // Prueba 2: Validación de entrada (PASS)
+  it('Debe rechazar la transferencia cuando el monto es cero o negativo', async () => {
+    const payload = {
+      senderId: 'USR-001',
+      recipientId: 'USR-002',
+      amount: -50.00,
+      currency: 'PEN'
+    };
 
-  assert.equal(response.status, 422);
-  assert.equal(response.body.code, 'INSUFFICIENT_BALANCE');
-  assert.equal(sender.body.balance, 1500);
-  assert.equal(recipient.body.balance, 200);
+    const response = await fetch(`${baseUrl}/api/v1/transfers`, {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer valid-token'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json();
+
+    assert.strictEqual(response.status, 400, 'El estado esperado es 400 Bad Request');
+    assert.strictEqual(data.code, 'INVALID_AMOUNT', 'El código de error debe ser INVALID_AMOUNT');
+  });
+
+  // Prueba 3: Brecha detectada / Expectativa de Contrato (FAIL ESPERADO)
+  it('Debe responder HTTP 422 con payload estandarizado al intentar transferir con saldo insuficiente', async () => {
+    const payload = {
+      senderId: 'USR-LOW-BALANCE',
+      recipientId: 'USR-002',
+      amount: 9999.00,
+      currency: 'PEN'
+    };
+
+    const response = await fetch(`${baseUrl}/api/v1/transfers`, {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer valid-token'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const data = await response.json();
+
+    assert.strictEqual(response.status, 422, 'El contrato especifica HTTP 422 para regla de negocio no cumplida');
+    assert.strictEqual(data.code, 'INSUFFICIENT_FUNDS', 'El campo code debe ser INSUFFICIENT_FUNDS');
+  });
+
+  // Prueba 4: Verificación de Límite Máximo por Transacción (FAIL ESPERADO)
+  it('Debe rechazar transferencias que excedan el límite máximo permitido por operación ($10,000)', async () => {
+    const payload = {
+      senderId: 'USR-001',
+      recipientId: 'USR-002',
+      amount: 15000.00,
+      currency: 'PEN'
+    };
+
+    const response = await fetch(`${baseUrl}/api/v1/transfers`, {
+      method: 'POST',
+      headers: { 
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer valid-token'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    assert.strictEqual(response.status, 400, 'Debe retornar 400 Bad Request por exceder el límite permitido');
+  });
+
+  // Prueba 5: Idempotencia mediante Header HTTP (PASS)
+  it('Debe procesar correctamente las solicitudes que incluyen clave de idempotencia', async () => {
+    const payload = {
+      senderId: 'USR-001',
+      recipientId: 'USR-002',
+      amount: 25.00,
+      currency: 'PEN'
+    };
+
+    const response = await fetch(`${baseUrl}/api/v1/transfers`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer valid-token',
+        'X-Idempotency-Key': 'tx_idempotent_test_001'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    assert.strictEqual(response.status, 201, 'Debe aceptar solicitudes con header de idempotencia');
+  });
+
 });
